@@ -1,0 +1,142 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Publicly minimal profile metadata stored per authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name from Google profile.",
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Optional HTTPS avatar URL from Google profile.",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["uid", "displayName", "photoURL", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Owner-only PII record isolating the user's verified email address.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified email address of the user.",
+          "maxLength": 254
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "UserSubscription": {
+      "title": "UserSubscription",
+      "description": "Owner-scoped subscription tier and token usage record.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "planId": {
+          "type": "string",
+          "enum": ["free", "basic", "plus", "annual"],
+          "description": "Active subscription plan identifier."
+        },
+        "startedAtMs": {
+          "type": "integer",
+          "description": "Epoch ms when the plan started, or 0 for free."
+        },
+        "expiresAtMs": {
+          "type": "integer",
+          "description": "Epoch ms when the plan expires, or 0 for free/no expiry."
+        },
+        "tokensUsed": {
+          "type": "integer",
+          "description": "Cumulative tokens deducted under the active plan."
+        },
+        "tokenLimit": {
+          "type": "integer",
+          "description": "Token cap for the plan, or -1 for unlimited."
+        },
+        "promoCodeUsed": {
+          "type": "string",
+          "description": "Normalized promo code applied at activation, or empty string.",
+          "maxLength": 40
+        },
+        "amountPaidInr": {
+          "type": "integer",
+          "description": "Recorded checkout amount in INR."
+        },
+        "paymentRef": {
+          "type": "string",
+          "description": "PhonePe UTR or Transaction ID string, or empty string.",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "planId",
+        "startedAtMs",
+        "expiresAtMs",
+        "tokensUsed",
+        "tokenLimit",
+        "promoCodeUsed",
+        "amountPaidInr",
+        "paymentRef",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Owner-only user profile document keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/private/info": {
+      "schema": { "$ref": "UserPrivateInfo" },
+      "description": "Split private PII document storing the user's email address."
+    },
+    "/users/{userId}/private/subscription": {
+      "schema": { "$ref": "UserSubscription" },
+      "description": "Owner-scoped subscription tier, payment reference, and token usage balance."
+    }
+  }
+}

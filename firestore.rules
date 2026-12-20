@@ -1,0 +1,197 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.uid == userId
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.photoURL is string && data.photoURL.size() <= 500
+        && (data.photoURL == '' || data.photoURL.matches('^https://.*'))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.uid == userId
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
+        && data.email == request.auth.token.email
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlanInvariants(data) {
+      return (data.planId == 'free'
+          && data.tokenLimit == 0
+          && data.amountPaidInr == 0
+          && data.promoCodeUsed == ''
+          && data.startedAtMs == 0
+          && data.expiresAtMs == 0)
+        || (data.planId == 'basic'
+          && data.tokenLimit == 100000000
+          && ((data.promoCodeUsed == 'CLAUDEDEV' && data.amountPaidInr == 2)
+            || (data.promoCodeUsed == '' && data.amountPaidInr == 699)))
+        || (data.planId == 'plus'
+          && data.tokenLimit == 200000000
+          && data.promoCodeUsed == ''
+          && data.amountPaidInr == 1799)
+        || (data.planId == 'annual'
+          && data.tokenLimit == -1
+          && data.promoCodeUsed == ''
+          && data.amountPaidInr == 3999);
+    }
+
+    function isValidUserSubscription(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'planId',
+          'startedAtMs',
+          'expiresAtMs',
+          'tokensUsed',
+          'tokenLimit',
+          'promoCodeUsed',
+          'amountPaidInr',
+          'paymentRef',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'planId',
+          'startedAtMs',
+          'expiresAtMs',
+          'tokensUsed',
+          'tokenLimit',
+          'promoCodeUsed',
+          'amountPaidInr',
+          'paymentRef',
+          'updatedAt'
+        ])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.uid == userId
+        && data.planId is string && data.planId in ['free', 'basic', 'plus', 'annual']
+        && data.startedAtMs is int && data.startedAtMs >= 0
+        && data.expiresAtMs is int && data.expiresAtMs >= 0
+        && data.tokensUsed is int && data.tokensUsed >= 0 && data.tokensUsed <= 1000000000000
+        && data.tokenLimit is int && data.tokenLimit >= -1 && data.tokenLimit <= 1000000000000
+        && data.promoCodeUsed is string && data.promoCodeUsed.size() <= 40
+        && data.amountPaidInr is int && data.amountPaidInr >= 0 && data.amountPaidInr <= 1000000
+        && data.paymentRef is string && data.paymentRef.size() <= 64
+        && data.updatedAt is timestamp
+        && isValidPlanInvariants(data);
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt']);
+
+      allow delete: if false;
+
+      match /private/info {
+        allow get: if isValidId(userId) && isOwner(userId) && exists(/databases/$(database)/documents/users/$(userId));
+        allow list: if false;
+
+        allow create: if isValidId(userId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidUserPrivateInfo(incoming(), userId)
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidUserPrivateInfo(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      match /private/subscription {
+        allow get: if isValidId(userId) && isOwner(userId) && exists(/databases/$(database)/documents/users/$(userId));
+        allow list: if false;
+
+        allow create: if isValidId(userId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidUserSubscription(incoming(), userId)
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidUserSubscription(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && (
+            // Action: record monotonic token usage increase
+            (incoming().diff(existing()).affectedKeys().hasOnly(['tokensUsed', 'updatedAt'])
+              && incoming().tokensUsed >= existing().tokensUsed)
+            ||
+            // Action: activate, renew, or reset subscription plan
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'planId',
+              'startedAtMs',
+              'expiresAtMs',
+              'tokensUsed',
+              'tokenLimit',
+              'promoCodeUsed',
+              'amountPaidInr',
+              'paymentRef',
+              'updatedAt'
+            ])
+          );
+
+        allow delete: if false;
+      }
+    }
+  }
+}

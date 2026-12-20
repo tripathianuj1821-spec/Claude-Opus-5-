@@ -1,0 +1,701 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { X } from 'lucide-react';
+import { ApiKeysModal } from './components/ApiKeysModal';
+import { useAuth } from './components/AuthContext';
+import { ChatView } from './components/ChatView';
+import { PersonaModal } from './components/PersonaModal';
+import { Sidebar } from './components/Sidebar';
+import { UpgradeModal } from './components/UpgradeModal';
+import { VideoEditor } from './components/VideoEditor';
+import {
+  type ApiKeyConfig,
+  type ChatMessage,
+  type Conversation,
+  type DisplayBrand,
+  type ModelSlotId,
+  type PersonaConfig,
+  type ThemeMode,
+  type WorkspaceMode,
+} from './types';
+import { streamFromKey, streamFromServer } from './utils/chatClient';
+import {
+  deriveConversationTitle,
+  getCandidateKeys,
+  isClientExhaustionMessage,
+  markKeyActive,
+  markKeyError,
+  markKeyExhausted,
+  prioritizePreferredKey,
+} from './utils/failover';
+import {
+  clearStoredApiKeys,
+  loadActiveConversationId,
+  loadApiKeys,
+  loadConversations,
+  loadDisplayBrand,
+  loadPersona,
+  loadPreferredKeyId,
+  loadSubscription,
+  loadTheme,
+  loadWorkspaceMode,
+  saveActiveConversationId,
+  saveApiKeys,
+  saveConversations,
+  saveDisplayBrand,
+  savePersona,
+  savePreferredKeyId,
+  saveSubscription,
+  saveTheme,
+  saveWorkspaceMode,
+} from './utils/storage';
+import {
+  DEFAULT_SUBSCRIPTION,
+  addUsedTokens,
+  estimateConversationTokens,
+  getRequiredPlanForBrand,
+  hasTokenQuota,
+  isBrandUnlocked,
+  type SubscriptionPlanId,
+  type SubscriptionState,
+} from './utils/subscription';
+import {
+  ensureUserRecords,
+  syncSubscriptionToCloud,
+  syncTokensUsedToCloud,
+} from './utils/userFirestore';
+
+export default function App() {
+  const {
+    user,
+    authReady,
+    authBusy,
+    authError,
+    signInWithGoogle,
+    signOutUser,
+    clearAuthError,
+  } = useAuth();
+  const [theme, setTheme] = useState<ThemeMode>(() => loadTheme());
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(() => loadWorkspaceMode());
+  const [displayBrand, setDisplayBrand] = useState<DisplayBrand>(() => loadDisplayBrand());
+  const [preferredKeyId, setPreferredKeyId] = useState<string | null>(() => loadPreferredKeyId());
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  const [apiKeys, setApiKeys] = useState<ApiKeyConfig[]>(() => loadApiKeys());
+  const [conversations, setConversations] = useState<Conversation[]>(() => loadConversations());
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(() => {
+    const saved = loadActiveConversationId();
+    const list = loadConversations();
+    if (saved && list.some((c) => c.id === saved)) return saved;
+    return null;
+  });
+  const [persona, setPersona] = useState<PersonaConfig>(() => loadPersona());
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialSlot, setSettingsInitialSlot] = useState<ModelSlotId | null>(null);
+  const [subscription, setSubscription] = useState<SubscriptionState>(() => loadSubscription());
+  const [upgradeOpen, setUpgradeOpen] = useState(false);
+  const [upgradeInitialPlan, setUpgradeInitialPlan] = useState<
+    Exclude<SubscriptionPlanId, 'free'> | null
+  >(null);
+  const [personaOpen, setPersonaOpen] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const apiKeysRef = useRef<ApiKeyConfig[]>(apiKeys);
+  apiKeysRef.current = apiKeys;
+  const preferredKeyIdRef = useRef<string | null>(preferredKeyId);
+  preferredKeyIdRef.current = preferredKeyId;
+  const subscriptionRef = useRef<SubscriptionState>(subscription);
+  subscriptionRef.current = subscription;
+  const userRef = useRef(user);
+  userRef.current = user;
+  const cloudSyncedUidRef = useRef<string | null>(null);
+  const cloudHasSubDocRef = useRef(false);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    saveTheme(theme);
+  }, [theme]);
+
+  useEffect(() => {
+    saveApiKeys(apiKeys);
+  }, [apiKeys]);
+
+  useEffect(() => {
+    saveConversations(conversations);
+  }, [conversations]);
+
+  useEffect(() => {
+    saveActiveConversationId(activeConversationId);
+  }, [activeConversationId]);
+
+  useEffect(() => {
+    savePersona(persona);
+  }, [persona]);
+
+  useEffect(() => {
+    saveDisplayBrand(displayBrand);
+    document.title = workspaceMode === 'editor' ? `${displayBrand} · Video Studio` : displayBrand;
+  }, [displayBrand, workspaceMode]);
+
+  useEffect(() => {
+    saveWorkspaceMode(workspaceMode);
+  }, [workspaceMode]);
+
+  useEffect(() => {
+    savePreferredKeyId(preferredKeyId);
+  }, [preferredKeyId]);
+
+  useEffect(() => {
+    saveSubscription(subscription);
+  }, [subscription]);
+
+  useEffect(() => {
+    if (preferredKeyId && !apiKeys.some((k) => k.id === preferredKeyId)) {
+      setPreferredKeyId(null);
+    }
+  }, [apiKeys, preferredKeyId]);
+
+  // Discreet owner shortcut (Ctrl+Shift+K / Cmd+Shift+K) to manage background API keys
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSettingsInitialSlot(null);
+        setSettingsOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Sync user profile, isolated email record, and subscription on Google sign-in
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user) {
+      cloudSyncedUidRef.current = null;
+      cloudHasSubDocRef.current = false;
+      return;
+    }
+    if (cloudSyncedUidRef.current === user.uid) return;
+    cloudSyncedUidRef.current = user.uid;
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { cloudSubscription } = await ensureUserRecords(user);
+        if (cancelled) return;
+
+        if (cloudSubscription && cloudSubscription.planId !== 'free') {
+          cloudHasSubDocRef.current = true;
+          subscriptionRef.current = cloudSubscription;
+          setSubscription(cloudSubscription);
+          return;
+        }
+
+        if (subscriptionRef.current.planId !== 'free') {
+          await syncSubscriptionToCloud(user.uid, subscriptionRef.current);
+          if (!cancelled) cloudHasSubDocRef.current = true;
+        } else {
+          cloudHasSubDocRef.current = cloudSubscription !== null;
+        }
+      } catch (err) {
+        console.error('Account sync error:', err);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user]);
+
+  const activeConversation = useMemo(
+    () => conversations.find((c) => c.id === activeConversationId) ?? null,
+    [conversations, activeConversationId]
+  );
+
+  const consumeTokens = useCallback((delta: number) => {
+    if (delta <= 0) return;
+    const prevUsed = subscriptionRef.current.tokensUsed;
+    const nextSub = addUsedTokens(subscriptionRef.current, delta);
+    subscriptionRef.current = nextSub;
+    setSubscription(nextSub);
+
+    const uid = userRef.current?.uid;
+    if (uid && cloudHasSubDocRef.current && nextSub.planId !== 'free' && nextSub.tokensUsed > prevUsed) {
+      void syncTokensUsedToCloud(uid, nextSub.tokensUsed).catch((err) => {
+        console.error('Token sync error:', err);
+      });
+    }
+  }, []);
+
+  const updateAssistantMessage = useCallback(
+    (conversationId: string, messageId: string, updater: (msg: ChatMessage) => ChatMessage) => {
+      setConversations((prev) =>
+        prev.map((conv) => {
+          if (conv.id !== conversationId) return conv;
+          return {
+            ...conv,
+            updatedAt: Date.now(),
+            messages: conv.messages.map((m) => (m.id === messageId ? updater(m) : m)),
+          };
+        })
+      );
+    },
+    []
+  );
+
+  const runFailoverStream = useCallback(
+    async (
+      conversationId: string,
+      historyMessages: Array<Pick<ChatMessage, 'role' | 'content'>>,
+      assistantMessageId: string
+    ) => {
+      const candidates = prioritizePreferredKey(
+        getCandidateKeys(apiKeysRef.current),
+        preferredKeyIdRef.current
+      );
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+      setIsGenerating(true);
+      setStatusMessage('Generating response…');
+
+      let workingKeys = apiKeysRef.current;
+      let succeeded = false;
+      let wasAborted = false;
+
+      try {
+        for (const candidate of candidates) {
+          if (controller.signal.aborted) {
+            wasAborted = true;
+            break;
+          }
+
+          let bufferedContent = '';
+          const result = await streamFromKey(
+            candidate,
+            historyMessages,
+            persona.systemPrompt,
+            {
+              signal: controller.signal,
+              onDelta: (chunk) => {
+                bufferedContent += chunk;
+                updateAssistantMessage(conversationId, assistantMessageId, (msg) => ({
+                  ...msg,
+                  content: bufferedContent,
+                  error: undefined,
+                }));
+              },
+            }
+          );
+
+          if (result.aborted) {
+            wasAborted = true;
+            if (bufferedContent.trim().length > 0) {
+              consumeTokens(
+                estimateConversationTokens(persona.systemPrompt, historyMessages, bufferedContent)
+              );
+            }
+            updateAssistantMessage(conversationId, assistantMessageId, (msg) => ({
+              ...msg,
+              content: bufferedContent,
+              stopped: true,
+            }));
+            break;
+          }
+
+          if (result.ok) {
+            workingKeys = markKeyActive(workingKeys, candidate.id);
+            apiKeysRef.current = workingKeys;
+            setApiKeys(workingKeys);
+            const usedTokens =
+              result.usageTokens && result.usageTokens > 0
+                ? result.usageTokens
+                : estimateConversationTokens(persona.systemPrompt, historyMessages, bufferedContent);
+            consumeTokens(usedTokens);
+            succeeded = true;
+            break;
+          }
+
+          // Failure: classify exhaustion vs general error, update key state, silently failover
+          const reason = result.message || 'Upstream request failed.';
+          const isExhaustion =
+            Boolean(result.exhaustion) ||
+            isClientExhaustionMessage(result.status ?? 0, reason);
+
+          if (isExhaustion) {
+            workingKeys = markKeyExhausted(workingKeys, candidate.id, reason);
+          } else {
+            workingKeys = markKeyError(workingKeys, candidate.id, reason);
+          }
+          apiKeysRef.current = workingKeys;
+          setApiKeys(workingKeys);
+
+          // Clear partial text before silently retrying the next route
+          if (bufferedContent.length > 0) {
+            updateAssistantMessage(conversationId, assistantMessageId, (msg) => ({
+              ...msg,
+              content: '',
+            }));
+          }
+        }
+
+        if (!succeeded && !wasAborted && !controller.signal.aborted) {
+          let bufferedContent = '';
+          const fallbackResult = await streamFromServer(
+            historyMessages,
+            persona.systemPrompt,
+            {
+              signal: controller.signal,
+              onDelta: (chunk) => {
+                bufferedContent += chunk;
+                updateAssistantMessage(conversationId, assistantMessageId, (msg) => ({
+                  ...msg,
+                  content: bufferedContent,
+                  error: undefined,
+                }));
+              },
+            }
+          );
+
+          if (fallbackResult.aborted) {
+            wasAborted = true;
+            if (bufferedContent.trim().length > 0) {
+              consumeTokens(
+                estimateConversationTokens(persona.systemPrompt, historyMessages, bufferedContent)
+              );
+            }
+            updateAssistantMessage(conversationId, assistantMessageId, (msg) => ({
+              ...msg,
+              content: bufferedContent,
+              stopped: true,
+            }));
+          } else if (fallbackResult.ok) {
+            const usedTokens =
+              fallbackResult.usageTokens && fallbackResult.usageTokens > 0
+                ? fallbackResult.usageTokens
+                : estimateConversationTokens(persona.systemPrompt, historyMessages, bufferedContent);
+            consumeTokens(usedTokens);
+            succeeded = true;
+          }
+        }
+
+        if (!succeeded && !wasAborted) {
+          updateAssistantMessage(conversationId, assistantMessageId, (msg) => ({
+            ...msg,
+            content: '',
+            error: `${displayBrand} is temporarily busy right now. Please try again in a moment.`,
+          }));
+        }
+      } finally {
+        abortRef.current = null;
+        setIsGenerating(false);
+        setStatusMessage(null);
+      }
+    },
+    [consumeTokens, displayBrand, persona.systemPrompt, updateAssistantMessage]
+  );
+
+  const handleOpenUpgrade = useCallback((planId?: Exclude<SubscriptionPlanId, 'free'>) => {
+    setUpgradeInitialPlan(planId ?? null);
+    setUpgradeOpen(true);
+  }, []);
+
+  const handleActivateSubscription = useCallback(
+    (nextState: SubscriptionState) => {
+      subscriptionRef.current = nextState;
+      setSubscription(nextState);
+      if (!isBrandUnlocked(nextState, displayBrand)) {
+        setDisplayBrand('Claude Opus 5');
+      }
+      const uid = userRef.current?.uid;
+      if (uid) {
+        void syncSubscriptionToCloud(uid, nextState)
+          .then(() => {
+            cloudHasSubDocRef.current = true;
+          })
+          .catch((err) => {
+            console.error('Subscription sync error:', err);
+          });
+      }
+    },
+    [displayBrand]
+  );
+
+  const handleResetSubscription = useCallback(() => {
+    const reset = { ...DEFAULT_SUBSCRIPTION };
+    subscriptionRef.current = reset;
+    setSubscription(reset);
+    const uid = userRef.current?.uid;
+    if (uid && cloudHasSubDocRef.current) {
+      void syncSubscriptionToCloud(uid, reset).catch((err) => {
+        console.error('Subscription reset sync error:', err);
+      });
+    }
+  }, []);
+
+  const handleSendMessage = useCallback(
+    (content: string) => {
+      if (isGenerating) return;
+      if (
+        !isBrandUnlocked(subscriptionRef.current, displayBrand) ||
+        !hasTokenQuota(subscriptionRef.current)
+      ) {
+        handleOpenUpgrade(getRequiredPlanForBrand(displayBrand));
+        return;
+      }
+      const now = Date.now();
+      const userMsg: ChatMessage = {
+        id: `u-${now}`,
+        role: 'user',
+        content,
+        createdAt: now,
+      };
+      const assistantMsg: ChatMessage = {
+        id: `a-${now + 1}`,
+        role: 'assistant',
+        content: '',
+        createdAt: now + 1,
+      };
+
+      let targetId = activeConversationId;
+      let contextHistory: Array<Pick<ChatMessage, 'role' | 'content'>> = [];
+
+      if (!targetId || !conversations.some((c) => c.id === targetId)) {
+        targetId = `chat-${now}-${Math.random().toString(36).slice(2, 6)}`;
+        const newConv: Conversation = {
+          id: targetId,
+          title: deriveConversationTitle(content),
+          messages: [userMsg, assistantMsg],
+          createdAt: now,
+          updatedAt: now,
+        };
+        setConversations((prev) => [newConv, ...prev]);
+        setActiveConversationId(targetId);
+        contextHistory = [{ role: 'user', content }];
+      } else {
+        const existing = conversations.find((c) => c.id === targetId)!;
+        contextHistory = [
+          ...existing.messages
+            .filter((m) => !m.error && m.content.trim().length > 0)
+            .map((m) => ({ role: m.role, content: m.content })),
+          { role: 'user', content },
+        ];
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === targetId
+              ? {
+                  ...c,
+                  title:
+                    c.messages.length === 0 ? deriveConversationTitle(content) : c.title,
+                  updatedAt: now,
+                  messages: [...c.messages, userMsg, assistantMsg],
+                }
+              : c
+          )
+        );
+      }
+
+      void runFailoverStream(targetId, contextHistory, assistantMsg.id);
+    },
+    [activeConversationId, conversations, displayBrand, handleOpenUpgrade, isGenerating, runFailoverStream]
+  );
+
+  const handleRegenerateLast = useCallback(() => {
+    if (!activeConversation || isGenerating) return;
+    if (
+      !isBrandUnlocked(subscriptionRef.current, displayBrand) ||
+      !hasTokenQuota(subscriptionRef.current)
+    ) {
+      handleOpenUpgrade(getRequiredPlanForBrand(displayBrand));
+      return;
+    }
+    const msgs = activeConversation.messages;
+    const lastUserIdx = [...msgs].reverse().findIndex((m) => m.role === 'user');
+    if (lastUserIdx === -1) return;
+    const actualUserIdx = msgs.length - 1 - lastUserIdx;
+    const contextHistory = msgs
+      .slice(0, actualUserIdx + 1)
+      .filter((m) => !m.error && m.content.trim().length > 0)
+      .map((m) => ({ role: m.role, content: m.content }));
+
+    const newAssistantMsg: ChatMessage = {
+      id: `a-${Date.now()}`,
+      role: 'assistant',
+      content: '',
+      createdAt: Date.now(),
+    };
+
+    setConversations((prev) =>
+      prev.map((c) =>
+        c.id === activeConversation.id
+          ? {
+              ...c,
+              updatedAt: Date.now(),
+              messages: [...msgs.slice(0, actualUserIdx + 1), newAssistantMsg],
+            }
+          : c
+      )
+    );
+
+    void runFailoverStream(activeConversation.id, contextHistory, newAssistantMsg.id);
+  }, [activeConversation, displayBrand, handleOpenUpgrade, isGenerating, runFailoverStream]);
+
+  const handleStopGeneration = useCallback(() => {
+    abortRef.current?.abort();
+  }, []);
+
+  const handleNewChat = useCallback(() => {
+    abortRef.current?.abort();
+    setActiveConversationId(null);
+  }, []);
+
+  const handleRenameChat = useCallback((id: string, title: string) => {
+    setConversations((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, title, updatedAt: Date.now() } : c))
+    );
+  }, []);
+
+  const handleDeleteChat = useCallback(
+    (id: string) => {
+      setConversations((prev) => prev.filter((c) => c.id !== id));
+      if (activeConversationId === id) {
+        abortRef.current?.abort();
+        setActiveConversationId(null);
+      }
+    },
+    [activeConversationId]
+  );
+
+  const handleClearAllKeys = useCallback(() => {
+    setApiKeys([]);
+    setPreferredKeyId(null);
+    clearStoredApiKeys();
+  }, []);
+
+  return (
+    <div className="flex h-full w-full overflow-hidden bg-[#F9F9F8] dark:bg-[#191918] text-[#1A1918] dark:text-[#EFECE6]">
+      <Sidebar
+        open={sidebarOpen}
+        workspaceMode={workspaceMode}
+        displayBrand={displayBrand}
+        conversations={conversations}
+        activeConversationId={activeConversationId}
+        persona={persona}
+        theme={theme}
+        subscription={subscription}
+        user={user}
+        authReady={authReady}
+        authBusy={authBusy}
+        onSignIn={() => void signInWithGoogle()}
+        onSignOut={() => void signOutUser()}
+        onChangeWorkspaceMode={setWorkspaceMode}
+        onCloseMobile={() => {
+          if (window.innerWidth < 1024) setSidebarOpen(false);
+        }}
+        onCollapseDesktop={() => setSidebarOpen(false)}
+        onNewChat={handleNewChat}
+        onSelectChat={(id) => {
+          if (id !== activeConversationId) abortRef.current?.abort();
+          setActiveConversationId(id);
+        }}
+        onRenameChat={handleRenameChat}
+        onDeleteChat={handleDeleteChat}
+        onOpenUpgrade={handleOpenUpgrade}
+        onOpenPersona={() => setPersonaOpen(true)}
+        onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+      />
+
+      {workspaceMode === 'editor' ? (
+        <VideoEditor
+          displayBrand={displayBrand}
+          sidebarOpen={sidebarOpen}
+          apiKeys={apiKeys}
+          preferredKeyId={preferredKeyId}
+          onUpdateApiKeys={setApiKeys}
+          onConsumeTokens={consumeTokens}
+          onOpenSidebar={() => setSidebarOpen(true)}
+        />
+      ) : (
+        <ChatView
+          displayBrand={displayBrand}
+          conversation={activeConversation}
+          sidebarOpen={sidebarOpen}
+          isGenerating={isGenerating}
+          statusMessage={statusMessage}
+          personaName={persona.name}
+          subscription={subscription}
+          user={user}
+          authReady={authReady}
+          authBusy={authBusy}
+          onSignIn={() => void signInWithGoogle()}
+          onSignOut={() => void signOutUser()}
+          onChangeDisplayBrand={setDisplayBrand}
+          onOpenSidebar={() => setSidebarOpen(true)}
+          onSendMessage={handleSendMessage}
+          onStopGeneration={handleStopGeneration}
+          onRegenerateLast={handleRegenerateLast}
+          onOpenUpgrade={handleOpenUpgrade}
+          onOpenPersona={() => setPersonaOpen(true)}
+        />
+      )}
+
+      <ApiKeysModal
+        open={settingsOpen}
+        initialSlot={settingsInitialSlot}
+        keys={apiKeys}
+        displayBrand={displayBrand}
+        onChangeDisplayBrand={setDisplayBrand}
+        onClose={() => {
+          setSettingsOpen(false);
+          setSettingsInitialSlot(null);
+        }}
+        onChangeKeys={setApiKeys}
+        onClearAllKeys={handleClearAllKeys}
+      />
+
+      <UpgradeModal
+        open={upgradeOpen}
+        initialPlanId={upgradeInitialPlan}
+        subscription={subscription}
+        onClose={() => {
+          setUpgradeOpen(false);
+          setUpgradeInitialPlan(null);
+        }}
+        onActivate={handleActivateSubscription}
+        onResetSubscription={handleResetSubscription}
+      />
+
+      <PersonaModal
+        open={personaOpen}
+        persona={persona}
+        onClose={() => setPersonaOpen(false)}
+        onSave={setPersona}
+      />
+
+      {authError && (
+        <div
+          role="alert"
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 max-w-[92vw] sm:max-w-md flex items-center gap-3 px-4 py-2.5 rounded-xl border border-[#EBC7BD] dark:border-[#553028] bg-[#FBECE8] dark:bg-[#2C1C18] text-[12.5px] text-[#8C2D19] dark:text-[#F0AEA0] shadow-lg animate-modal-in"
+        >
+          <span>{authError}</span>
+          <button
+            type="button"
+            onClick={clearAuthError}
+            aria-label="Dismiss notice"
+            className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
