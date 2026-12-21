@@ -13,6 +13,11 @@ import {
   DEFAULT_SUBSCRIPTION,
   type SubscriptionState,
 } from './subscription';
+import {
+  DEFAULT_EFFORT_LEVEL,
+  isValidEffortLevel,
+  type EffortLevel,
+} from './effort';
 
 const STORAGE_KEYS = {
   apiKeys: 'opus5_workspace_api_keys_v1',
@@ -24,6 +29,7 @@ const STORAGE_KEYS = {
   preferredKeyId: 'opus5_workspace_preferred_key_v1',
   workspaceMode: 'opus5_workspace_mode_v1',
   subscription: 'opus5_workspace_subscription_v1',
+  effortLevel: 'opus5_workspace_effort_level_v1',
 };
 
 function safeReadJson<T>(key: string, fallback: T): T {
@@ -197,11 +203,29 @@ export function saveTheme(theme: ThemeMode): void {
 export function loadDisplayBrand(): DisplayBrand {
   try {
     const saved = window.localStorage.getItem(STORAGE_KEYS.displayBrand);
-    if (saved === 'Claude Opus 5' || saved === 'Fable 5') return saved;
+    if (saved === 'Claude Opus 5' || saved === 'Fable 5' || saved === 'Astra 6.3') return saved;
   } catch {
     // ignore
   }
   return PUBLIC_MODEL_NAME;
+}
+
+export function loadEffortLevel(): EffortLevel {
+  try {
+    const saved = window.localStorage.getItem(STORAGE_KEYS.effortLevel);
+    if (isValidEffortLevel(saved)) return saved;
+  } catch {
+    // ignore
+  }
+  return DEFAULT_EFFORT_LEVEL;
+}
+
+export function saveEffortLevel(level: EffortLevel): void {
+  try {
+    window.localStorage.setItem(STORAGE_KEYS.effortLevel, level);
+  } catch {
+    // ignore
+  }
 }
 
 export function saveDisplayBrand(brand: DisplayBrand): void {

@@ -84,13 +84,13 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     durationDays: 365,
     tokenLimit: null,
     tokenLabel: 'Unlimited tokens',
-    unlockedBrands: ['Claude Opus 5', 'Fable 5'],
+    unlockedBrands: ['Claude Opus 5', 'Fable 5', 'Astra 6.3'],
     allModels: true,
     priorityLabel: 'High priority',
     badge: 'Best value',
-    summary: 'All models unlocked with unlimited high-priority usage for a year.',
+    summary: 'All models incl. Astra 6.3 with unlimited high-priority usage for a year.',
     features: [
-      'All models & slots unlocked',
+      'Opus 5, Fable 5 & Astra 6.3 unlocked',
       'Unlimited high-priority tokens',
       'Zero monthly renewal hassle',
       'Full Video Studio & AI Edit',
@@ -151,7 +151,9 @@ export function hasAnyUnlockedModel(
 }
 
 export function getRequiredPlanForBrand(brand: DisplayBrand): Exclude<SubscriptionPlanId, 'free'> {
-  return brand === 'Fable 5' ? 'plus' : 'basic';
+  if (brand === 'Astra 6.3') return 'annual';
+  if (brand === 'Fable 5') return 'plus';
+  return 'basic';
 }
 
 export interface PromoEvaluation {

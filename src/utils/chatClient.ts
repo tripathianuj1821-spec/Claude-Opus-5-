@@ -1,4 +1,5 @@
 import type { ApiKeyConfig, ChatMessage } from '../types';
+import type { EffortLevel } from './effort';
 
 export interface StreamCallbacks {
   onDelta: (chunk: string) => void;
@@ -105,7 +106,8 @@ export async function streamFromKey(
   keyConfig: ApiKeyConfig,
   messages: Array<Pick<ChatMessage, 'role' | 'content'>>,
   systemPrompt: string,
-  callbacks: StreamCallbacks
+  callbacks: StreamCallbacks,
+  effortLevel?: EffortLevel
 ): Promise<StreamResult> {
   try {
     const response = await fetch('/api/chat', {
@@ -119,6 +121,7 @@ export async function streamFromKey(
         modelId: keyConfig.modelId,
         systemPrompt,
         messages,
+        ...(effortLevel ? { effortLevel } : {}),
       }),
     });
     return await readChatStreamResponse(response, callbacks);
@@ -138,7 +141,8 @@ export async function streamFromKey(
 export async function streamFromServer(
   messages: Array<Pick<ChatMessage, 'role' | 'content'>>,
   systemPrompt: string,
-  callbacks: StreamCallbacks
+  callbacks: StreamCallbacks,
+  effortLevel?: EffortLevel
 ): Promise<StreamResult> {
   try {
     const response = await fetch('/api/chat', {
@@ -149,6 +153,7 @@ export async function streamFromServer(
         useServerFallback: true,
         systemPrompt,
         messages,
+        ...(effortLevel ? { effortLevel } : {}),
       }),
     });
     return await readChatStreamResponse(response, callbacks);

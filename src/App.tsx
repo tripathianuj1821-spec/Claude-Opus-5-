@@ -33,6 +33,7 @@ import {
   loadApiKeys,
   loadConversations,
   loadDisplayBrand,
+  loadEffortLevel,
   loadPersona,
   loadPreferredKeyId,
   loadSubscription,
@@ -42,12 +43,17 @@ import {
   saveApiKeys,
   saveConversations,
   saveDisplayBrand,
+  saveEffortLevel,
   savePersona,
   savePreferredKeyId,
   saveSubscription,
   saveTheme,
   saveWorkspaceMode,
 } from './utils/storage';
+import {
+  applyEffortCreditMultiplier,
+  type EffortLevel,
+} from './utils/effort';
 import {
   DEFAULT_SUBSCRIPTION,
   addUsedTokens,
@@ -77,6 +83,7 @@ export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(() => loadTheme());
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(() => loadWorkspaceMode());
   const [displayBrand, setDisplayBrand] = useState<DisplayBrand>(() => loadDisplayBrand());
+  const [effortLevel, setEffortLevel] = useState<EffortLevel>(() => loadEffortLevel());
   const [preferredKeyId, setPreferredKeyId] = useState<string | null>(() => loadPreferredKeyId());
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
@@ -108,6 +115,8 @@ export default function App() {
   preferredKeyIdRef.current = preferredKeyId;
   const subscriptionRef = useRef<SubscriptionState>(subscription);
   subscriptionRef.current = subscription;
+  const effortLevelRef = useRef<EffortLevel>(effortLevel);
+  effortLevelRef.current = effortLevel;
   const userRef = useRef(user);
   userRef.current = user;
   const cloudSyncedUidRef = useRef<string | null>(null);
@@ -155,6 +164,10 @@ export default function App() {
   useEffect(() => {
     saveSubscription(subscription);
   }, [subscription]);
+
+  useEffect(() => {
+    saveEffortLevel(effortLevel);
+  }, [effortLevel]);
 
   useEffect(() => {
     if (preferredKeyId && !apiKeys.some((k) => k.id === preferredKeyId)) {
@@ -279,6 +292,7 @@ export default function App() {
           }
 
           let bufferedContent = '';
+          const activeEffort = effortLevelRef.current;
           const result = await streamFromKey(
             candidate,
             historyMessages,
@@ -293,14 +307,18 @@ export default function App() {
                   error: undefined,
                 }));
               },
-            }
+            },
+            activeEffort
           );
 
           if (result.aborted) {
             wasAborted = true;
             if (bufferedContent.trim().length > 0) {
               consumeTokens(
-                estimateConversationTokens(persona.systemPrompt, historyMessages, bufferedContent)
+                applyEffortCreditMultiplier(
+                  estimateConversationTokens(persona.systemPrompt, historyMessages, bufferedContent),
+                  activeEffort
+                )
               );
             }
             updateAssistantMessage(conversationId, assistantMessageId, (msg) => ({
@@ -315,11 +333,11 @@ export default function App() {
             workingKeys = markKeyActive(workingKeys, candidate.id);
             apiKeysRef.current = workingKeys;
             setApiKeys(workingKeys);
-            const usedTokens =
+            const rawTokens =
               result.usageTokens && result.usageTokens > 0
                 ? result.usageTokens
                 : estimateConversationTokens(persona.systemPrompt, historyMessages, bufferedContent);
-            consumeTokens(usedTokens);
+            consumeTokens(applyEffortCreditMultiplier(rawTokens, activeEffort));
             succeeded = true;
             break;
           }
@@ -349,6 +367,7 @@ export default function App() {
 
         if (!succeeded && !wasAborted && !controller.signal.aborted) {
           let bufferedContent = '';
+          const activeEffort = effortLevelRef.current;
           const fallbackResult = await streamFromServer(
             historyMessages,
             persona.systemPrompt,
@@ -362,14 +381,18 @@ export default function App() {
                   error: undefined,
                 }));
               },
-            }
+            },
+            activeEffort
           );
 
           if (fallbackResult.aborted) {
             wasAborted = true;
             if (bufferedContent.trim().length > 0) {
               consumeTokens(
-                estimateConversationTokens(persona.systemPrompt, historyMessages, bufferedContent)
+                applyEffortCreditMultiplier(
+                  estimateConversationTokens(persona.systemPrompt, historyMessages, bufferedContent),
+                  activeEffort
+                )
               );
             }
             updateAssistantMessage(conversationId, assistantMessageId, (msg) => ({
@@ -378,11 +401,11 @@ export default function App() {
               stopped: true,
             }));
           } else if (fallbackResult.ok) {
-            const usedTokens =
+            const rawTokens =
               fallbackResult.usageTokens && fallbackResult.usageTokens > 0
                 ? fallbackResult.usageTokens
                 : estimateConversationTokens(persona.systemPrompt, historyMessages, bufferedContent);
-            consumeTokens(usedTokens);
+            consumeTokens(applyEffortCreditMultiplier(rawTokens, activeEffort));
             succeeded = true;
           }
         }
@@ -626,6 +649,7 @@ export default function App() {
       ) : (
         <ChatView
           displayBrand={displayBrand}
+          effortLevel={effortLevel}
           conversation={activeConversation}
           sidebarOpen={sidebarOpen}
           isGenerating={isGenerating}
@@ -638,6 +662,7 @@ export default function App() {
           onSignIn={() => void signInWithGoogle()}
           onSignOut={() => void signOutUser()}
           onChangeDisplayBrand={setDisplayBrand}
+          onChangeEffortLevel={setEffortLevel}
           onOpenSidebar={() => setSidebarOpen(true)}
           onSendMessage={handleSendMessage}
           onStopGeneration={handleStopGeneration}

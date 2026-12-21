@@ -1,8 +1,12 @@
 export const PUBLIC_MODEL_NAME = 'Claude Opus 5';
 
-export type DisplayBrand = 'Claude Opus 5' | 'Fable 5';
+export type DisplayBrand = 'Claude Opus 5' | 'Fable 5' | 'Astra 6.3';
 
-export const DISPLAY_BRAND_OPTIONS: DisplayBrand[] = ['Claude Opus 5', 'Fable 5'];
+export const DISPLAY_BRAND_OPTIONS: DisplayBrand[] = [
+  'Claude Opus 5',
+  'Fable 5',
+  'Astra 6.3',
+];
 
 export type ProviderType =
   | 'anthropic'

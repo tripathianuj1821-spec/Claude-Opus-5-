@@ -8,6 +8,11 @@ import { createServer as createViteServer } from 'vite';
 import type { ProviderType } from './src/types';
 import { detectProviderFromKey, isPlaceholderModelId } from './src/utils/autoDetect';
 import {
+  buildEffortSystemPrompt,
+  getEffortConfig,
+  isValidEffortLevel,
+} from './src/utils/effort';
+import {
   buildModelsEndpoint,
   buildProviderEndpoint,
   classifyUpstreamError,
@@ -497,11 +502,14 @@ async function startServer() {
 
     try {
       messages = sanitizeMessages(rawBody.messages);
-      const systemPrompt =
+      const rawSystemPrompt =
         typeof rawBody.systemPrompt === 'string' ? rawBody.systemPrompt.slice(0, 16000) : undefined;
+      const effortLevel = isValidEffortLevel(rawBody.effortLevel) ? rawBody.effortLevel : undefined;
+      const systemPrompt = buildEffortSystemPrompt(rawSystemPrompt, effortLevel);
 
       if (hasExplicitKey) {
-        payloadQueue = [validateProxyInput(rawBody)];
+        const validated = validateProxyInput(rawBody);
+        payloadQueue = [{ ...validated, systemPrompt }];
       } else if (wantsServerFallback) {
         const serverKeys = getServerFallbackKeys();
         if (serverKeys.length === 0) {
@@ -658,11 +666,15 @@ async function startServer() {
                 ...(payload.provider === 'openrouter' ? { 'X-Title': 'Claude Opus 5' } : {}),
               };
 
+        const maxTokensForEffort = getEffortConfig(
+          isValidEffortLevel(rawBody.effortLevel) ? rawBody.effortLevel : undefined
+        ).maxOutputTokens;
+
         const bodyObj =
           payload.provider === 'anthropic'
             ? {
                 model: candidateModel,
-                max_tokens: 4096,
+                max_tokens: maxTokensForEffort,
                 stream: true,
                 ...(payload.systemPrompt ? { system: payload.systemPrompt } : {}),
                 messages,

@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Copy,
   Crown,
+  Gauge,
   Lock,
   LogOut,
   Menu,
@@ -29,12 +30,18 @@ import {
   type SubscriptionPlanId,
   type SubscriptionState,
 } from '../utils/subscription';
+import {
+  EFFORT_LEVEL_OPTIONS,
+  getEffortConfig,
+  type EffortLevel,
+} from '../utils/effort';
 import { BrandMark } from './BrandMark';
 import { GoogleMark } from './GoogleMark';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface ChatViewProps {
   displayBrand: DisplayBrand;
+  effortLevel: EffortLevel;
   conversation: Conversation | null;
   sidebarOpen: boolean;
   isGenerating: boolean;
@@ -47,6 +54,7 @@ interface ChatViewProps {
   onSignIn: () => void;
   onSignOut: () => void;
   onChangeDisplayBrand: (brand: DisplayBrand) => void;
+  onChangeEffortLevel: (level: EffortLevel) => void;
   onOpenSidebar: () => void;
   onSendMessage: (content: string) => void;
   onStopGeneration: () => void;
@@ -115,6 +123,7 @@ function CopyMessageButton({ text }: { text: string }) {
 
 export function ChatView({
   displayBrand,
+  effortLevel,
   conversation,
   sidebarOpen,
   isGenerating,
@@ -127,6 +136,7 @@ export function ChatView({
   onSignIn,
   onSignOut,
   onChangeDisplayBrand,
+  onChangeEffortLevel,
   onOpenSidebar,
   onSendMessage,
   onStopGeneration,
@@ -136,10 +146,12 @@ export function ChatView({
 }: ChatViewProps) {
   const [input, setInput] = useState('');
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [effortMenuOpen, setEffortMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const modelMenuRef = useRef<HTMLDivElement | null>(null);
+  const effortMenuRef = useRef<HTMLDivElement | null>(null);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -149,14 +161,18 @@ export function ChatView({
   const activePlan = getActivePlan(subscription);
   const remainingTokens = getRemainingTokens(subscription);
   const currentBrandUnlocked = isBrandUnlocked(subscription, displayBrand);
+  const currentEffort = getEffortConfig(effortLevel);
   const hasQuota = hasTokenQuota(subscription);
   const isLockedOrEmpty = !currentBrandUnlocked || !hasQuota;
 
   useEffect(() => {
-    if (!modelMenuOpen && !accountMenuOpen) return;
+    if (!modelMenuOpen && !effortMenuOpen && !accountMenuOpen) return;
     const onPointerDown = (e: MouseEvent) => {
       if (modelMenuRef.current && !modelMenuRef.current.contains(e.target as Node)) {
         setModelMenuOpen(false);
+      }
+      if (effortMenuRef.current && !effortMenuRef.current.contains(e.target as Node)) {
+        setEffortMenuOpen(false);
       }
       if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
         setAccountMenuOpen(false);
@@ -165,6 +181,7 @@ export function ChatView({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setModelMenuOpen(false);
+        setEffortMenuOpen(false);
         setAccountMenuOpen(false);
       }
     };
@@ -174,7 +191,7 @@ export function ChatView({
       document.removeEventListener('mousedown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [modelMenuOpen, accountMenuOpen]);
+  }, [modelMenuOpen, effortMenuOpen, accountMenuOpen]);
 
   const messages = conversation?.messages ?? [];
 
@@ -384,7 +401,7 @@ export function ChatView({
                         : `${displayBrand} is locked`}
                     </p>
                     <p className="mt-0.5 opacity-90">
-                      Upgrade to unlock Claude Opus 5 (₹699/mo · 100M), Fable 5 (₹1,799/mo · 200M), or All Access (₹3,999/yr · Unlimited).
+                      Upgrade to unlock Claude Opus 5 (₹699/mo · 100M), Fable 5 (₹1,799/mo · 200M), or All Access incl. Astra 6.3 (₹3,999/yr · Unlimited).
                     </p>
                   </div>
                 </div>
@@ -585,7 +602,13 @@ export function ChatView({
                             ) : (
                               <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#A84A2C] dark:text-[#E28F70]">
                                 <Lock className="w-3 h-3" aria-hidden="true" />
-                                <span>{requiredPlan === 'plus' ? 'Plus' : 'Basic'}</span>
+                                <span>
+                                  {requiredPlan === 'annual'
+                                    ? 'All Access'
+                                    : requiredPlan === 'plus'
+                                      ? 'Plus'
+                                      : 'Basic'}
+                                </span>
                               </span>
                             )}
                           </button>
@@ -595,10 +618,87 @@ export function ChatView({
                     </div>
                   )}
                 </div>
+
+                {/* 6-tier Usage / Effort Credit Selector */}
+                <div ref={effortMenuRef} className="relative shrink-0">
+                  <button
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded={effortMenuOpen}
+                    aria-label={`Usage level: ${currentEffort.label} (${currentEffort.multiplierLabel} credits)`}
+                    onClick={() => {
+                      setModelMenuOpen(false);
+                      setEffortMenuOpen((open) => !open);
+                    }}
+                    className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-lg bg-[#F2F1EC] dark:bg-[#2B2A27] hover:bg-[#E7E5DE] dark:hover:bg-[#353430] text-[11.5px] sm:text-[12px] font-medium text-[#3D3A35] dark:text-[#D5D0C6] whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                  >
+                    <Gauge className="w-3 h-3 text-[#A84A2C] dark:text-[#D47B5B] shrink-0" aria-hidden="true" />
+                    <span className="hidden sm:inline">{currentEffort.label}</span>
+                    <span className="sm:hidden">{currentEffort.shortLabel}</span>
+                    <span className="font-mono text-[10.5px] opacity-70 tabular-nums">
+                      {currentEffort.multiplierLabel}
+                    </span>
+                    <ChevronDown
+                      className={`w-3 h-3 opacity-70 transition-transform ${
+                        effortMenuOpen ? 'rotate-180' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  {effortMenuOpen && (
+                    <div
+                      role="menu"
+                      aria-label="Select credit usage level"
+                      className="absolute bottom-full left-0 mb-2 w-[264px] rounded-xl border border-[#DCD9D0] dark:border-[#3A3834] bg-[#FFFFFF] dark:bg-[#222220] shadow-[0_12px_36px_rgba(0,0,0,0.22)] dark:shadow-[0_16px_40px_rgba(0,0,0,0.5)] p-1.5 z-40 animate-modal-in"
+                    >
+                      <div className="px-2.5 pt-1.5 pb-1 flex items-center justify-between text-[11px] font-medium text-[#706B63] dark:text-[#8E8980]">
+                        <span>Usage intensity</span>
+                        <span>Credit rate</span>
+                      </div>
+                      {EFFORT_LEVEL_OPTIONS.map((opt) => {
+                        const active = effortLevel === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={active}
+                            onClick={() => {
+                              onChangeEffortLevel(opt.id);
+                              setEffortMenuOpen(false);
+                            }}
+                            className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-[#F7EAE4] dark:bg-[#34231D] text-[#1A1918] dark:text-[#F4F1EB]'
+                                : 'text-[#3D3A35] dark:text-[#D4CFC5] hover:bg-[#F4F3EF] dark:hover:bg-[#2B2A27]'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 text-[12.5px] font-medium leading-tight">
+                                <span>{opt.label}</span>
+                                {active && (
+                                  <Check className="w-3.5 h-3.5 text-[#A84A2C] dark:text-[#D47B5B] shrink-0" aria-hidden="true" />
+                                )}
+                              </div>
+                              <div className="text-[11px] text-[#706B63] dark:text-[#8E8980] truncate">
+                                {opt.description}
+                              </div>
+                            </div>
+                            <span className="font-mono text-[11.5px] font-semibold tabular-nums text-[#A84A2C] dark:text-[#E59B80] shrink-0">
+                              {opt.multiplierLabel}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
                 {statusMessage && (
                   <span
                     role="status"
-                    className="text-[12px] text-[#706B63] dark:text-[#969188] truncate"
+                    className="hidden sm:inline text-[12px] text-[#706B63] dark:text-[#969188] truncate"
                   >
                     {statusMessage}
                   </span>

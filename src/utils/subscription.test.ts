@@ -18,6 +18,7 @@ import {
 test('default free state locks all models and has zero token quota', () => {
   assert.equal(isBrandUnlocked(DEFAULT_SUBSCRIPTION, 'Claude Opus 5'), false);
   assert.equal(isBrandUnlocked(DEFAULT_SUBSCRIPTION, 'Fable 5'), false);
+  assert.equal(isBrandUnlocked(DEFAULT_SUBSCRIPTION, 'Astra 6.3'), false);
   assert.equal(getRemainingTokens(DEFAULT_SUBSCRIPTION), 0);
   assert.equal(hasTokenQuota(DEFAULT_SUBSCRIPTION), false);
 });
@@ -44,18 +45,21 @@ test('basic unlocks Opus 5 (100M), plus unlocks Opus 5 + Fable 5 (200M), annual 
   assert.equal(basic.promoCodeUsed, 'CLAUDEDEV');
   assert.equal(isBrandUnlocked(basic, 'Claude Opus 5', now), true);
   assert.equal(isBrandUnlocked(basic, 'Fable 5', now), false);
+  assert.equal(isBrandUnlocked(basic, 'Astra 6.3', now), false);
   assert.equal(getRemainingTokens(basic, now), 100_000_000);
 
   const plus = activateSubscription('plus', '', 'UTR223456789', now);
   assert.equal(plus.amountPaidInr, 1799);
   assert.equal(isBrandUnlocked(plus, 'Claude Opus 5', now), true);
   assert.equal(isBrandUnlocked(plus, 'Fable 5', now), true);
+  assert.equal(isBrandUnlocked(plus, 'Astra 6.3', now), false);
   assert.equal(getRemainingTokens(plus, now), 200_000_000);
 
   const annual = activateSubscription('annual', '', 'UTR323456789', now);
   assert.equal(annual.amountPaidInr, 3999);
   assert.equal(isBrandUnlocked(annual, 'Claude Opus 5', now), true);
   assert.equal(isBrandUnlocked(annual, 'Fable 5', now), true);
+  assert.equal(isBrandUnlocked(annual, 'Astra 6.3', now), true);
   assert.equal(getRemainingTokens(annual, now), null);
   assert.equal(hasTokenQuota(annual, now), true);
 });

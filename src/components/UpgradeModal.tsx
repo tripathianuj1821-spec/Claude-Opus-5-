@@ -160,7 +160,7 @@ export function UpgradeModal({
               </h2>
               <p className="text-[12.5px] text-[#6B665E] dark:text-[#969188] mt-0.5">
                 {step === 'plans'
-                  ? 'Choose a token tier to unlock Claude Opus 5, Fable 5, or all models.'
+                  ? 'Choose a token tier to unlock Claude Opus 5, Fable 5, or All Access incl. Astra 6.3.'
                   : step === 'checkout'
                     ? 'Scan the PhonePe QR code below and enter your Transaction / UTR ID.'
                     : 'Your models and token balance are now ready to use.'}
@@ -369,7 +369,7 @@ export function UpgradeModal({
                     Unlimited
                   </div>
                   <div className="text-[11.5px] text-[#706B63] dark:text-[#8E8980]">
-                    Annual · All models
+                    Annual · Incl. Astra 6.3
                   </div>
                 </div>
               </div>
