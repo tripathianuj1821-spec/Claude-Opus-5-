@@ -74,6 +74,13 @@ interface VideoEditorProps {
   sidebarOpen: boolean;
   apiKeys: ApiKeyConfig[];
   preferredKeyId: string | null;
+  incomingVideo?: {
+    name: string;
+    objectUrl: string;
+    duration: number;
+    aspectRatio: AspectRatioPreset;
+    nonce: number;
+  } | null;
   onUpdateApiKeys: (next: ApiKeyConfig[] | ((prev: ApiKeyConfig[]) => ApiKeyConfig[])) => void;
   onConsumeTokens?: (tokens: number) => void;
   onOpenSidebar: () => void;
@@ -95,6 +102,7 @@ export function VideoEditor({
   sidebarOpen,
   apiKeys,
   preferredKeyId,
+  incomingVideo,
   onUpdateApiKeys,
   onConsumeTokens,
   onOpenSidebar,
@@ -150,6 +158,42 @@ export function VideoEditor({
       urls.clear();
     };
   }, []);
+
+  const lastIncomingNonceRef = useRef<number>(0);
+  useEffect(() => {
+    if (!incomingVideo || incomingVideo.nonce === lastIncomingNonceRef.current) return;
+    lastIncomingNonceRef.current = incomingVideo.nonce;
+    const dur = Math.max(1, incomingVideo.duration);
+    const clipId = `gen-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const newClip: VideoClip = {
+      id: clipId,
+      name: incomingVideo.name || 'Generated Video',
+      sourceType: 'file',
+      objectUrl: incomingVideo.objectUrl,
+      duration: dur,
+      trimStart: 0,
+      trimEnd: dur,
+      speed: 1,
+      volume: 1,
+      muted: true,
+      rotation: 0,
+      flipH: false,
+      flipV: false,
+      zoom: 1,
+      fadeIn: 0,
+      fadeOut: 0,
+      lookId: 'natural',
+      grade: { ...DEFAULT_COLOR_GRADE },
+    };
+    setProject((prev) => ({
+      ...prev,
+      aspectRatio: incomingVideo.aspectRatio,
+      clips: [...prev.clips, newClip],
+    }));
+    setSelectedClipId(clipId);
+    setCurrentTime(Math.min(0.7, dur * 0.15));
+    setActiveTab('clip');
+  }, [incomingVideo]);
 
   const commitProject = useCallback(
     (updater: (prev: EditorProjectState) => EditorProjectState, recordHistory = true) => {

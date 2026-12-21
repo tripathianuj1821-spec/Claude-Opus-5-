@@ -18,6 +18,7 @@ import {
   isValidEffortLevel,
   type EffortLevel,
 } from './effort';
+import { sanitizeConversationsForStorage } from './mediaGen';
 
 const STORAGE_KEYS = {
   apiKeys: 'opus5_workspace_api_keys_v1',
@@ -149,7 +150,7 @@ export function loadConversations(): Conversation[] {
 }
 
 export function saveConversations(conversations: Conversation[]): void {
-  safeWriteJson(STORAGE_KEYS.conversations, conversations);
+  safeWriteJson(STORAGE_KEYS.conversations, sanitizeConversationsForStorage(conversations));
 }
 
 export function loadActiveConversationId(): string | null {

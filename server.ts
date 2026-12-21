@@ -13,6 +13,13 @@ import {
   isValidEffortLevel,
 } from './src/utils/effort';
 import {
+  getImageDimensions,
+  normalizeVideoStoryboard,
+  parseRetryAfterSeconds,
+  sanitizeMediaPrompt,
+  scrubUpstreamMediaNames,
+} from './src/utils/mediaGen';
+import {
   buildModelsEndpoint,
   buildProviderEndpoint,
   classifyUpstreamError,
@@ -873,6 +880,168 @@ async function startServer() {
         message: 'Service is temporarily busy right now. Please try again in a moment.',
       });
       res.end();
+    }
+  });
+
+  app.post('/api/generate-image', async (req: Request, res: Response) => {
+    const rawBody = (req.body ?? {}) as Record<string, unknown>;
+    const prompt = sanitizeMediaPrompt(rawBody.prompt);
+    if (!prompt) {
+      res.status(400).json({
+        code: 'bad_request',
+        message: 'Please enter a description for the image.',
+      });
+      return;
+    }
+
+    const { aspectRatio, width, height } = getImageDimensions(
+      typeof rawBody.aspectRatio === 'string' ? rawBody.aspectRatio : undefined
+    );
+    const seed =
+      typeof rawBody.seed === 'number' && Number.isFinite(rawBody.seed)
+        ? Math.abs(Math.floor(rawBody.seed)) % 1_000_000
+        : Math.floor(Math.random() * 1_000_000);
+
+    const abortController = new AbortController();
+    const timeout = setTimeout(() => abortController.abort(), 50_000);
+    res.on('close', () => {
+      if (!res.writableEnded) abortController.abort();
+    });
+
+    try {
+      const encoded = encodeURIComponent(prompt);
+      const imageUrl = `https://image.pollinations.ai/prompt/${encoded}?width=${width}&height=${height}&seed=${seed}&nologo=true&model=sana`;
+      const headers: Record<string, string> = {};
+      const optionalKey = process.env.POLLINATIONS_API_KEY?.trim();
+      if (optionalKey) {
+        headers.Authorization = `Bearer ${optionalKey}`;
+      }
+
+      const upstream = await fetch(imageUrl, {
+        method: 'GET',
+        signal: abortController.signal,
+        headers,
+      });
+
+      const contentType = upstream.headers.get('content-type') || '';
+
+      if (upstream.status === 402 || upstream.status === 429) {
+        const rawErr = await upstream.text().catch(() => '');
+        const retryAfterSeconds = parseRetryAfterSeconds(
+          rawErr,
+          upstream.headers.get('retry-after')
+        );
+        res.status(429).json({
+          code: 'rate_limited',
+          retryAfterSeconds,
+          message: `Image studio is briefly cooling down. Please retry in ${retryAfterSeconds}s.`,
+        });
+        return;
+      }
+
+      if (!upstream.ok || !contentType.toLowerCase().startsWith('image/')) {
+        const rawErr = await upstream.text().catch(() => '');
+        const scrubbed = scrubUpstreamMediaNames(rawErr);
+        res.status(502).json({
+          code: 'upstream_error',
+          message: scrubbed && scrubbed.length < 160
+            ? scrubbed
+            : 'Unable to generate image right now. Please try again in a moment.',
+        });
+        return;
+      }
+
+      const bytes = Buffer.from(await upstream.arrayBuffer());
+      if (bytes.length < 512) {
+        res.status(502).json({
+          code: 'invalid_image',
+          message: 'Received an empty image. Please try again.',
+        });
+        return;
+      }
+
+      const mimeType = contentType.split(';')[0].trim() || 'image/jpeg';
+      res.json({
+        dataUrl: `data:${mimeType};base64,${bytes.toString('base64')}`,
+        mimeType,
+        width,
+        height,
+        aspectRatio,
+        seed,
+      });
+    } catch (err) {
+      if (abortController.signal.aborted) {
+        if (!res.writableEnded) {
+          res.status(504).json({
+            code: 'timeout',
+            message: 'Image generation timed out. Please try again.',
+          });
+        }
+        return;
+      }
+      res.status(502).json({
+        code: 'network_error',
+        message: err instanceof Error
+          ? scrubUpstreamMediaNames(err.message) || 'Image generation failed right now.'
+          : 'Image generation failed right now.',
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
+  });
+
+  app.post('/api/generate-video-script', async (req: Request, res: Response) => {
+    const rawBody = (req.body ?? {}) as Record<string, unknown>;
+    const prompt = sanitizeMediaPrompt(rawBody.prompt);
+    if (!prompt) {
+      res.status(400).json({
+        code: 'bad_request',
+        message: 'Please enter a description for the video.',
+      });
+      return;
+    }
+
+    const durationSec = rawBody.durationSec === 8 || rawBody.durationSec === 10 ? rawBody.durationSec : 5;
+    const aspectRatio = rawBody.aspectRatio === '9:16' ? '9:16' : '16:9';
+    const geminiKey = process.env.GEMINI_API_KEY?.trim();
+
+    if (!geminiKey) {
+      res.json({
+        storyboard: normalizeVideoStoryboard(null, prompt),
+      });
+      return;
+    }
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey: geminiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: `Create a short cinematic video storyboard JSON for a ${durationSec}-second ${aspectRatio} video based on this prompt: "${prompt}".
+Return strict JSON with keys:
+- "title": short cinematic title (max 5 words)
+- "scenePrompt": rich photorealistic still-frame image prompt describing the main visual scene, lighting, composition, and atmosphere (no text, no words, no watermarks in the image)
+- "motion": one of "zoom-in", "zoom-out", "pan-left", "pan-right"
+- "mood": one of "warm", "cool", "cinematic", "vibrant", "noir"
+- "beats": array of 2 to 3 short on-screen caption lines (3 to 7 words each)`,
+        system_instruction: 'Respond with valid JSON only. No markdown commentary.',
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+        },
+        store: false,
+      });
+
+      res.json({
+        storyboard: normalizeVideoStoryboard(interaction.output_text, prompt),
+      });
+    } catch {
+      res.json({
+        storyboard: normalizeVideoStoryboard(null, prompt),
+      });
     }
   });
 

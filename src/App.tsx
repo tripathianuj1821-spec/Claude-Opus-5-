@@ -9,15 +9,25 @@ import { UpgradeModal } from './components/UpgradeModal';
 import { VideoEditor } from './components/VideoEditor';
 import {
   type ApiKeyConfig,
+  type AspectRatioPreset,
   type ChatMessage,
+  type ChatMode,
   type Conversation,
   type DisplayBrand,
+  type MediaAspectRatio,
   type ModelSlotId,
   type PersonaConfig,
   type ThemeMode,
+  type VideoDurationPreset,
   type WorkspaceMode,
 } from './types';
 import { streamFromKey, streamFromServer } from './utils/chatClient';
+import {
+  renderAnimatedVideoFromImage,
+  requestGeneratedImage,
+  requestVideoStoryboard,
+} from './utils/mediaClient';
+import { IMAGE_BASE_CREDITS, VIDEO_BASE_CREDITS } from './utils/mediaGen';
 import {
   deriveConversationTitle,
   getCandidateKeys,
@@ -84,6 +94,16 @@ export default function App() {
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(() => loadWorkspaceMode());
   const [displayBrand, setDisplayBrand] = useState<DisplayBrand>(() => loadDisplayBrand());
   const [effortLevel, setEffortLevel] = useState<EffortLevel>(() => loadEffortLevel());
+  const [chatMode, setChatMode] = useState<ChatMode>('chat');
+  const [mediaAspectRatio, setMediaAspectRatio] = useState<MediaAspectRatio>('1:1');
+  const [videoDurationSec, setVideoDurationSec] = useState<VideoDurationPreset>(5);
+  const [incomingEditorVideo, setIncomingEditorVideo] = useState<{
+    name: string;
+    objectUrl: string;
+    duration: number;
+    aspectRatio: AspectRatioPreset;
+    nonce: number;
+  } | null>(null);
   const [preferredKeyId, setPreferredKeyId] = useState<string | null>(() => loadPreferredKeyId());
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
@@ -426,6 +446,202 @@ export default function App() {
     [consumeTokens, displayBrand, persona.systemPrompt, updateAssistantMessage]
   );
 
+  const runImageGeneration = useCallback(
+    async (
+      conversationId: string,
+      assistantMessageId: string,
+      prompt: string,
+      aspectRatio: MediaAspectRatio
+    ) => {
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const activeEffort = effortLevelRef.current;
+      setIsGenerating(true);
+      setStatusMessage('Generating image…');
+
+      updateAssistantMessage(conversationId, assistantMessageId, (msg) => ({
+        ...msg,
+        error: undefined,
+        retryAfterSeconds: undefined,
+        mediaType: 'image',
+        mediaPrompt: prompt,
+        mediaAspectRatio: aspectRatio,
+        mediaStatus: `Generating image with ${displayBrand}…`,
+        mediaProgress: undefined,
+        generatedImage: undefined,
+      }));
+
+      try {
+        const result = await requestGeneratedImage({
+          prompt,
+          aspectRatio,
+          signal: controller.signal,
+        });
+
+        if (result.aborted) {
+          updateAssistantMessage(conversationId, assistantMessageId, (msg) => ({
+            ...msg,
+            mediaStatus: undefined,
+            error: 'Image generation stopped.',
+          }));
+          return;
+        }
+
+        if (!result.ok || !result.image) {
+          updateAssistantMessage(conversationId, assistantMessageId, (msg) => ({
+            ...msg,
+            mediaStatus: undefined,
+            retryAfterSeconds: result.retryAfterSeconds,
+            error:
+              result.error || `${displayBrand} could not generate that image right now. Please try again.`,
+          }));
+          return;
+        }
+
+        updateAssistantMessage(conversationId, assistantMessageId, (msg) => ({
+          ...msg,
+          mediaStatus: undefined,
+          error: undefined,
+          retryAfterSeconds: undefined,
+          generatedImage: result.image,
+        }));
+        consumeTokens(applyEffortCreditMultiplier(IMAGE_BASE_CREDITS, activeEffort));
+      } finally {
+        abortRef.current = null;
+        setIsGenerating(false);
+        setStatusMessage(null);
+      }
+    },
+    [consumeTokens, displayBrand, updateAssistantMessage]
+  );
+
+  const runVideoGeneration = useCallback(
+    async (
+      conversationId: string,
+      assistantMessageId: string,
+      prompt: string,
+      aspectRatio: '16:9' | '9:16',
+      durationSec: VideoDurationPreset
+    ) => {
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const activeEffort = effortLevelRef.current;
+      setIsGenerating(true);
+      setStatusMessage('Creating video…');
+
+      updateAssistantMessage(conversationId, assistantMessageId, (msg) => ({
+        ...msg,
+        error: undefined,
+        retryAfterSeconds: undefined,
+        mediaType: 'video',
+        mediaPrompt: prompt,
+        mediaAspectRatio: aspectRatio,
+        mediaDurationSec: durationSec,
+        mediaStatus: 'Directing scene & captions…',
+        mediaProgress: 12,
+        generatedVideo: undefined,
+      }));
+
+      try {
+        const storyboard = await requestVideoStoryboard({
+          prompt,
+          durationSec,
+          aspectRatio,
+          effortLevel: activeEffort,
+          signal: controller.signal,
+        });
+
+        if (controller.signal.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+
+        updateAssistantMessage(conversationId, assistantMessageId, (msg) => ({
+          ...msg,
+          mediaStatus: 'Generating cinematic visual…',
+          mediaProgress: 32,
+        }));
+
+        const imgRes = await requestGeneratedImage({
+          prompt: storyboard.scenePrompt,
+          aspectRatio,
+          signal: controller.signal,
+        });
+
+        if (imgRes.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+
+        if (!imgRes.ok || !imgRes.image) {
+          updateAssistantMessage(conversationId, assistantMessageId, (msg) => ({
+            ...msg,
+            mediaStatus: undefined,
+            mediaProgress: undefined,
+            retryAfterSeconds: imgRes.retryAfterSeconds,
+            error:
+              imgRes.error || `${displayBrand} could not create that video right now. Please try again.`,
+          }));
+          return;
+        }
+
+        updateAssistantMessage(conversationId, assistantMessageId, (msg) => ({
+          ...msg,
+          mediaStatus: 'Rendering animated video…',
+          mediaProgress: 42,
+        }));
+
+        const videoData = await renderAnimatedVideoFromImage({
+          imageDataUrl: imgRes.image.dataUrl,
+          storyboard,
+          aspectRatio,
+          durationSec,
+          prompt,
+          signal: controller.signal,
+          onProgress: (pct) => {
+            const scaled = Math.min(99, 42 + Math.round(pct * 0.56));
+            updateAssistantMessage(conversationId, assistantMessageId, (msg) => ({
+              ...msg,
+              mediaStatus: `Rendering animated video… ${pct}%`,
+              mediaProgress: scaled,
+            }));
+          },
+        });
+
+        updateAssistantMessage(conversationId, assistantMessageId, (msg) => ({
+          ...msg,
+          mediaStatus: undefined,
+          mediaProgress: undefined,
+          error: undefined,
+          retryAfterSeconds: undefined,
+          generatedVideo: videoData,
+        }));
+        consumeTokens(applyEffortCreditMultiplier(VIDEO_BASE_CREDITS, activeEffort));
+      } catch (err) {
+        if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          updateAssistantMessage(conversationId, assistantMessageId, (msg) => ({
+            ...msg,
+            mediaStatus: undefined,
+            mediaProgress: undefined,
+            error: 'Video generation stopped.',
+          }));
+          return;
+        }
+        updateAssistantMessage(conversationId, assistantMessageId, (msg) => ({
+          ...msg,
+          mediaStatus: undefined,
+          mediaProgress: undefined,
+          error: err instanceof Error
+            ? err.message
+            : `${displayBrand} could not finish rendering that video. Please try again.`,
+        }));
+      } finally {
+        abortRef.current = null;
+        setIsGenerating(false);
+        setStatusMessage(null);
+      }
+    },
+    [consumeTokens, displayBrand, updateAssistantMessage]
+  );
+
   const handleOpenUpgrade = useCallback((planId?: Exclude<SubscriptionPlanId, 'free'>) => {
     setUpgradeInitialPlan(planId ?? null);
     setUpgradeOpen(true);
@@ -475,10 +691,17 @@ export default function App() {
         return;
       }
       const now = Date.now();
+      const userContent =
+        chatMode === 'image'
+          ? `Create image (${mediaAspectRatio}): ${content}`
+          : chatMode === 'video'
+            ? `Create video (${mediaAspectRatio === '9:16' ? '9:16' : '16:9'}, ${videoDurationSec}s): ${content}`
+            : content;
+
       const userMsg: ChatMessage = {
         id: `u-${now}`,
         role: 'user',
-        content,
+        content: userContent,
         createdAt: now,
       };
       const assistantMsg: ChatMessage = {
@@ -486,6 +709,23 @@ export default function App() {
         role: 'assistant',
         content: '',
         createdAt: now + 1,
+        ...(chatMode === 'image'
+          ? {
+              mediaType: 'image' as const,
+              mediaPrompt: content,
+              mediaAspectRatio,
+              mediaStatus: `Generating image with ${displayBrand}…`,
+            }
+          : chatMode === 'video'
+            ? {
+                mediaType: 'video' as const,
+                mediaPrompt: content,
+                mediaAspectRatio: (mediaAspectRatio === '9:16' ? '9:16' : '16:9') as MediaAspectRatio,
+                mediaDurationSec: videoDurationSec,
+                mediaStatus: 'Directing scene & captions…',
+                mediaProgress: 10,
+              }
+            : {}),
       };
 
       let targetId = activeConversationId;
@@ -507,7 +747,7 @@ export default function App() {
         const existing = conversations.find((c) => c.id === targetId)!;
         contextHistory = [
           ...existing.messages
-            .filter((m) => !m.error && m.content.trim().length > 0)
+            .filter((m) => !m.error && !m.mediaType && m.content.trim().length > 0)
             .map((m) => ({ role: m.role, content: m.content })),
           { role: 'user', content },
         ];
@@ -526,9 +766,75 @@ export default function App() {
         );
       }
 
-      void runFailoverStream(targetId, contextHistory, assistantMsg.id);
+      if (chatMode === 'image') {
+        void runImageGeneration(targetId, assistantMsg.id, content, mediaAspectRatio);
+      } else if (chatMode === 'video') {
+        const vidAspect = mediaAspectRatio === '9:16' ? '9:16' : '16:9';
+        void runVideoGeneration(targetId, assistantMsg.id, content, vidAspect, videoDurationSec);
+      } else {
+        void runFailoverStream(targetId, contextHistory, assistantMsg.id);
+      }
     },
-    [activeConversationId, conversations, displayBrand, handleOpenUpgrade, isGenerating, runFailoverStream]
+    [
+      activeConversationId,
+      chatMode,
+      conversations,
+      displayBrand,
+      handleOpenUpgrade,
+      isGenerating,
+      mediaAspectRatio,
+      runFailoverStream,
+      runImageGeneration,
+      runVideoGeneration,
+      videoDurationSec,
+    ]
+  );
+
+  const handleRetryMediaMessage = useCallback(
+    (messageId: string) => {
+      if (!activeConversation || isGenerating) return;
+      if (
+        !isBrandUnlocked(subscriptionRef.current, displayBrand) ||
+        !hasTokenQuota(subscriptionRef.current)
+      ) {
+        handleOpenUpgrade(getRequiredPlanForBrand(displayBrand));
+        return;
+      }
+      const msg = activeConversation.messages.find((m) => m.id === messageId);
+      if (!msg || !msg.mediaType || !msg.mediaPrompt) return;
+      if (msg.mediaType === 'image') {
+        void runImageGeneration(
+          activeConversation.id,
+          msg.id,
+          msg.mediaPrompt,
+          msg.mediaAspectRatio || '1:1'
+        );
+      } else {
+        const vidAspect = msg.mediaAspectRatio === '9:16' ? '9:16' : '16:9';
+        void runVideoGeneration(
+          activeConversation.id,
+          msg.id,
+          msg.mediaPrompt,
+          vidAspect,
+          msg.mediaDurationSec || 5
+        );
+      }
+    },
+    [activeConversation, displayBrand, handleOpenUpgrade, isGenerating, runImageGeneration, runVideoGeneration]
+  );
+
+  const handleOpenVideoInEditor = useCallback(
+    (video: NonNullable<ChatMessage['generatedVideo']>) => {
+      setIncomingEditorVideo({
+        name: video.title || 'Generated Video',
+        objectUrl: video.videoUrl,
+        duration: video.durationSec,
+        aspectRatio: video.aspectRatio,
+        nonce: Date.now(),
+      });
+      setWorkspaceMode('editor');
+    },
+    []
   );
 
   const handleRegenerateLast = useCallback(() => {
@@ -642,6 +948,7 @@ export default function App() {
           sidebarOpen={sidebarOpen}
           apiKeys={apiKeys}
           preferredKeyId={preferredKeyId}
+          incomingVideo={incomingEditorVideo}
           onUpdateApiKeys={setApiKeys}
           onConsumeTokens={consumeTokens}
           onOpenSidebar={() => setSidebarOpen(true)}
@@ -650,6 +957,9 @@ export default function App() {
         <ChatView
           displayBrand={displayBrand}
           effortLevel={effortLevel}
+          chatMode={chatMode}
+          mediaAspectRatio={mediaAspectRatio}
+          videoDurationSec={videoDurationSec}
           conversation={activeConversation}
           sidebarOpen={sidebarOpen}
           isGenerating={isGenerating}
@@ -663,10 +973,15 @@ export default function App() {
           onSignOut={() => void signOutUser()}
           onChangeDisplayBrand={setDisplayBrand}
           onChangeEffortLevel={setEffortLevel}
+          onChangeChatMode={setChatMode}
+          onChangeMediaAspectRatio={setMediaAspectRatio}
+          onChangeVideoDurationSec={setVideoDurationSec}
           onOpenSidebar={() => setSidebarOpen(true)}
           onSendMessage={handleSendMessage}
           onStopGeneration={handleStopGeneration}
           onRegenerateLast={handleRegenerateLast}
+          onRetryMediaMessage={handleRetryMediaMessage}
+          onOpenVideoInEditor={handleOpenVideoInEditor}
           onOpenUpgrade={handleOpenUpgrade}
           onOpenPersona={() => setPersonaOpen(true)}
         />

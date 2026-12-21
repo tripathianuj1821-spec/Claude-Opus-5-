@@ -6,20 +6,32 @@ import {
   Copy,
   Crown,
   Gauge,
+  ImageIcon,
   Lock,
   LogOut,
   Menu,
+  MessageSquare,
   PanelLeftOpen,
   RotateCcw,
   Square,
   SlidersHorizontal,
+  Video,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
   DISPLAY_BRAND_OPTIONS,
+  type ChatMessage,
+  type ChatMode,
   type Conversation,
   type DisplayBrand,
+  type MediaAspectRatio,
+  type VideoDurationPreset,
 } from '../types';
+import {
+  MEDIA_ASPECT_RATIOS,
+  VIDEO_ASPECT_RATIOS,
+  VIDEO_DURATION_PRESETS,
+} from '../utils/mediaGen';
 import {
   formatTokenCount,
   getActivePlan,
@@ -36,12 +48,16 @@ import {
   type EffortLevel,
 } from '../utils/effort';
 import { BrandMark } from './BrandMark';
+import { GeneratedMediaCard } from './GeneratedMediaCard';
 import { GoogleMark } from './GoogleMark';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface ChatViewProps {
   displayBrand: DisplayBrand;
   effortLevel: EffortLevel;
+  chatMode: ChatMode;
+  mediaAspectRatio: MediaAspectRatio;
+  videoDurationSec: VideoDurationPreset;
   conversation: Conversation | null;
   sidebarOpen: boolean;
   isGenerating: boolean;
@@ -55,34 +71,50 @@ interface ChatViewProps {
   onSignOut: () => void;
   onChangeDisplayBrand: (brand: DisplayBrand) => void;
   onChangeEffortLevel: (level: EffortLevel) => void;
+  onChangeChatMode: (mode: ChatMode) => void;
+  onChangeMediaAspectRatio: (ratio: MediaAspectRatio) => void;
+  onChangeVideoDurationSec: (sec: VideoDurationPreset) => void;
   onOpenSidebar: () => void;
   onSendMessage: (content: string) => void;
   onStopGeneration: () => void;
   onRegenerateLast: () => void;
+  onRetryMediaMessage: (messageId: string) => void;
+  onOpenVideoInEditor: (video: NonNullable<ChatMessage['generatedVideo']>) => void;
   onOpenUpgrade: (planId?: Exclude<SubscriptionPlanId, 'free'>) => void;
   onOpenPersona: () => void;
 }
 
-const STARTER_PROMPTS = [
+const STARTER_PROMPTS: Array<{
+  title: string;
+  prompt: string;
+  mode: ChatMode;
+  badge?: string;
+}> = [
+  {
+    title: 'Generate a cinematic image',
+    prompt:
+      'A serene futuristic glass cabin beside a misty alpine lake at sunrise, warm golden light, photorealistic 35mm lens.',
+    mode: 'image',
+    badge: 'Image',
+  },
+  {
+    title: 'Create an animated video',
+    prompt:
+      'Slow cinematic journey over neon-lit Tokyo rooftops during a calm midnight rainstorm with soft reflections.',
+    mode: 'video',
+    badge: 'Video',
+  },
   {
     title: 'Design a system architecture',
     prompt:
       'Outline a clean architecture for a real-time collaborative note editor with conflict resolution and offline sync.',
+    mode: 'chat',
   },
   {
     title: 'Debug a race condition',
     prompt:
       'Explain the most common causes of async React state race conditions and show how to prevent them cleanly with AbortController.',
-  },
-  {
-    title: 'Draft a crisp memo',
-    prompt:
-      'Write a concise one-page engineering RFC proposing a shift from polling to server-sent events for streaming responses.',
-  },
-  {
-    title: 'Compare data structures',
-    prompt:
-      'Compare LRU caches implemented with a Map versus a doubly linked list and hash map, including time complexity and edge cases.',
+    mode: 'chat',
   },
 ];
 
@@ -124,6 +156,9 @@ function CopyMessageButton({ text }: { text: string }) {
 export function ChatView({
   displayBrand,
   effortLevel,
+  chatMode,
+  mediaAspectRatio,
+  videoDurationSec,
   conversation,
   sidebarOpen,
   isGenerating,
@@ -137,10 +172,15 @@ export function ChatView({
   onSignOut,
   onChangeDisplayBrand,
   onChangeEffortLevel,
+  onChangeChatMode,
+  onChangeMediaAspectRatio,
+  onChangeVideoDurationSec,
   onOpenSidebar,
   onSendMessage,
   onStopGeneration,
   onRegenerateLast,
+  onRetryMediaMessage,
+  onOpenVideoInEditor,
   onOpenUpgrade,
   onOpenPersona,
 }: ChatViewProps) {
@@ -384,7 +424,7 @@ export function ChatView({
               How can I help you today?
             </h1>
             <p className="text-[14.5px] text-[#66625A] dark:text-[#9A958C] text-center max-w-md mb-10">
-              Conversations run on {displayBrand} with continuous session context and streaming responses.
+              Chat, generate images, and create animated videos on {displayBrand} with continuous context.
             </p>
 
             {isLockedOrEmpty && (
@@ -422,13 +462,29 @@ export function ChatView({
                   key={item.title}
                   type="button"
                   onClick={() => {
+                    onChangeChatMode(item.mode);
+                    if (item.mode === 'video' && mediaAspectRatio !== '16:9' && mediaAspectRatio !== '9:16') {
+                      onChangeMediaAspectRatio('16:9');
+                    }
                     setInput(item.prompt);
                     textareaRef.current?.focus();
                   }}
                   className="text-left p-4 rounded-xl border border-[#E4E2DB] dark:border-[#2E2D2A] bg-[#FFFFFF] dark:bg-[#20201E] hover:border-[#CBC7BD] dark:hover:border-[#43413C] hover:bg-[#FCFCFB] dark:hover:bg-[#252421] transition-colors cursor-pointer"
                 >
-                  <div className="text-[13.5px] font-medium text-[#1A1918] dark:text-[#EFECE6] mb-1">
-                    {item.title}
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span className="text-[13.5px] font-medium text-[#1A1918] dark:text-[#EFECE6]">
+                      {item.title}
+                    </span>
+                    {item.badge && (
+                      <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[#A84A2C] dark:text-[#E59B80]">
+                        {item.mode === 'video' ? (
+                          <Video className="w-3 h-3" aria-hidden="true" />
+                        ) : (
+                          <ImageIcon className="w-3 h-3" aria-hidden="true" />
+                        )}
+                        <span>{item.badge}</span>
+                      </span>
+                    )}
                   </div>
                   <p className="text-[12.5px] leading-[1.5] text-[#6B665E] dark:text-[#969188] line-clamp-2">
                     {item.prompt}
@@ -468,7 +524,15 @@ export function ChatView({
                   </div>
 
                   <div className="pl-6">
-                    {msg.error ? (
+                    {msg.mediaType === 'image' || msg.mediaType === 'video' ? (
+                      <GeneratedMediaCard
+                        message={msg}
+                        displayBrand={displayBrand}
+                        isBusy={isGenerating}
+                        onRetry={() => onRetryMediaMessage(msg.id)}
+                        onOpenInEditor={onOpenVideoInEditor}
+                      />
+                    ) : msg.error ? (
                       <div className="px-4 py-3.5 rounded-xl border border-[#EBC7BD] dark:border-[#553028] bg-[#FBECE8] dark:bg-[#2C1C18] text-[13.5px] text-[#8C2D19] dark:text-[#F0AEA0]">
                         <p className="font-medium">{msg.error}</p>
                       </div>
@@ -476,7 +540,7 @@ export function ChatView({
                       <MarkdownRenderer content={msg.content} streaming={isStreamingThis} />
                     )}
 
-                    {!isStreamingThis && !msg.error && (
+                    {!msg.mediaType && !isStreamingThis && !msg.error && (
                       <div className="mt-2.5 flex items-center gap-1 text-[12px] text-[#78736B] dark:text-[#8A847B]">
                         {msg.content.trim().length > 0 && (
                           <CopyMessageButton text={msg.content} />
@@ -513,8 +577,113 @@ export function ChatView({
       <div className="px-4 sm:px-6 pt-2 pb-4 sm:pb-5 shrink-0 bg-[#F9F9F8] dark:bg-[#191918]">
         <div className="max-w-[820px] mx-auto">
           <div className="rounded-2xl border border-[#DCD9D0] dark:border-[#34332F] bg-[#FFFFFF] dark:bg-[#222220] shadow-[0_2px_12px_rgba(26,25,24,0.04)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.28)] focus-within:border-[#B9B4A8] dark:focus-within:border-[#4E4C46] transition-colors">
+            {/* Compact Mode Strip: Chat / Image / Video + Ratio/Duration options */}
+            <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 sm:px-3 pt-2 pb-1.5 border-b border-[#ECEAE3]/80 dark:border-[#2C2B28]">
+              <div
+                role="tablist"
+                aria-label="Generation mode"
+                className="inline-flex items-center gap-0.5 rounded-lg bg-[#F2F1EC] dark:bg-[#2B2A27] p-0.5"
+              >
+                {(
+                  [
+                    { id: 'chat', label: 'Chat', Icon: MessageSquare },
+                    { id: 'image', label: 'Image', Icon: ImageIcon },
+                    { id: 'video', label: 'Video', Icon: Video },
+                  ] as const
+                ).map(({ id, label, Icon }) => {
+                  const active = chatMode === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => {
+                        onChangeChatMode(id);
+                        if (id === 'video' && mediaAspectRatio !== '16:9' && mediaAspectRatio !== '9:16') {
+                          onChangeMediaAspectRatio('16:9');
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-[#FFFFFF] dark:bg-[#191918] text-[#1A1918] dark:text-[#F4F1EB] shadow-sm'
+                          : 'text-[#66625A] dark:text-[#969188] hover:text-[#1A1918] dark:hover:text-[#EFECE6]'
+                      }`}
+                    >
+                      <Icon
+                        className={`w-3.5 h-3.5 ${active ? 'text-[#A84A2C] dark:text-[#D47B5B]' : ''}`}
+                        aria-hidden="true"
+                      />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {chatMode === 'image' && (
+                <div className="flex items-center gap-1">
+                  <label htmlFor="image-aspect-select" className="sr-only">
+                    Image aspect ratio
+                  </label>
+                  <select
+                    id="image-aspect-select"
+                    value={mediaAspectRatio}
+                    onChange={(e) => onChangeMediaAspectRatio(e.target.value as MediaAspectRatio)}
+                    className="h-6.5 px-1.5 sm:px-2 rounded-md border border-[#E4E2DB] dark:border-[#353430] bg-[#F7F6F2] dark:bg-[#2B2A27] text-[11px] sm:text-[11.5px] font-medium text-[#3D3A35] dark:text-[#D5D0C6] outline-none cursor-pointer"
+                  >
+                    {MEDIA_ASPECT_RATIOS.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {chatMode === 'video' && (
+                <div className="flex items-center gap-1">
+                  <label htmlFor="video-aspect-select" className="sr-only">
+                    Video aspect ratio
+                  </label>
+                  <select
+                    id="video-aspect-select"
+                    value={mediaAspectRatio === '9:16' ? '9:16' : '16:9'}
+                    onChange={(e) => onChangeMediaAspectRatio(e.target.value as MediaAspectRatio)}
+                    className="h-6.5 px-1.5 sm:px-2 rounded-md border border-[#E4E2DB] dark:border-[#353430] bg-[#F7F6F2] dark:bg-[#2B2A27] text-[11px] sm:text-[11.5px] font-medium text-[#3D3A35] dark:text-[#D5D0C6] outline-none cursor-pointer"
+                  >
+                    {VIDEO_ASPECT_RATIOS.map((r) => (
+                      <option key={r} value={r}>
+                        {r}
+                      </option>
+                    ))}
+                  </select>
+                  <label htmlFor="video-duration-select" className="sr-only">
+                    Video duration
+                  </label>
+                  <select
+                    id="video-duration-select"
+                    value={videoDurationSec}
+                    onChange={(e) =>
+                      onChangeVideoDurationSec(Number(e.target.value) as VideoDurationPreset)
+                    }
+                    className="h-6.5 px-1.5 sm:px-2 rounded-md border border-[#E4E2DB] dark:border-[#353430] bg-[#F7F6F2] dark:bg-[#2B2A27] text-[11px] sm:text-[11.5px] font-medium text-[#3D3A35] dark:text-[#D5D0C6] outline-none cursor-pointer"
+                  >
+                    {VIDEO_DURATION_PRESETS.map((d) => (
+                      <option key={d} value={d}>
+                        {d}s
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+
             <label htmlFor="chat-composer" className="sr-only">
-              Message {displayBrand}
+              {chatMode === 'image'
+                ? `Describe image to generate with ${displayBrand}`
+                : chatMode === 'video'
+                  ? `Describe video to generate with ${displayBrand}`
+                  : `Message ${displayBrand}`}
             </label>
             <textarea
               id="chat-composer"
@@ -528,8 +697,14 @@ export function ChatView({
                   handleSubmit();
                 }
               }}
-              placeholder={`Reply to ${displayBrand}…`}
-              className="w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-[15px] leading-[1.55] text-[#1A1918] dark:text-[#F2EFE9] placeholder:text-[#8A847B] dark:placeholder:text-[#7C776E] outline-none max-h-[220px]"
+              placeholder={
+                chatMode === 'image'
+                  ? 'Describe the image…'
+                  : chatMode === 'video'
+                    ? 'Describe the video scene…'
+                    : `Reply to ${displayBrand}…`
+              }
+              className="w-full resize-none bg-transparent px-4 pt-3 pb-2 text-[15px] leading-[1.55] text-[#1A1918] dark:text-[#F2EFE9] placeholder:text-[#8A847B] dark:placeholder:text-[#7C776E] outline-none max-h-[220px]"
             />
 
             <div className="flex items-center justify-between gap-3 px-3 pb-2.5 pt-1">

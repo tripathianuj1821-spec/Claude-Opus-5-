@@ -38,13 +38,61 @@ export interface ApiKeyConfig {
   failureCount: number;
 }
 
+export type ChatMode = 'chat' | 'image' | 'video';
+
+export type MediaAspectRatio = '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
+
+export type VideoDurationPreset = 5 | 8 | 10;
+
+export type VideoMotionStyle = 'zoom-in' | 'zoom-out' | 'pan-left' | 'pan-right';
+
+export interface GeneratedImageData {
+  dataUrl: string;
+  mimeType: string;
+  width: number;
+  height: number;
+  aspectRatio: MediaAspectRatio;
+  prompt: string;
+  seed: number;
+}
+
+export interface VideoBeat {
+  text: string;
+  startRatio: number;
+  endRatio: number;
+}
+
+export interface GeneratedVideoData {
+  videoUrl: string;
+  posterUrl: string;
+  mimeType: string;
+  durationSec: number;
+  aspectRatio: '16:9' | '9:16';
+  width: number;
+  height: number;
+  title: string;
+  motion: VideoMotionStyle;
+  mood: 'warm' | 'cool' | 'cinematic' | 'vibrant' | 'noir';
+  prompt: string;
+  beats: VideoBeat[];
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   createdAt: number;
   error?: string;
+  retryAfterSeconds?: number;
   stopped?: boolean;
+  mediaType?: 'image' | 'video';
+  mediaPrompt?: string;
+  mediaAspectRatio?: MediaAspectRatio;
+  mediaDurationSec?: VideoDurationPreset;
+  mediaStatus?: string;
+  mediaProgress?: number;
+  generatedImage?: GeneratedImageData;
+  generatedVideo?: GeneratedVideoData;
 }
 
 export interface Conversation {
